@@ -1,6 +1,8 @@
 # hwdef for the MTOW Axon-C flight controller
 # STM32H743VIT6 (LQFP100).  No PX4IO — RC is direct on USART6.
-# Pin map is authoritative from mtow_axon/pin_mapping_100pin.md (fmu-v6c-class).
+# Pin map follows the 2026-12-22 Axon + Axon-Carrier schematics (see mtow_axon/integration/signal_chain.md).
+# NOTE: schematic SPI net names do not match the MCU peripherals:
+#   net "SPI1" (internal IMUs) = SPI3 peripheral; net "SPI3" (carrier JSPI) = SPI1 peripheral.
 
 # MCU class and specific type
 MCU STM32H7xx STM32H743xx
@@ -27,10 +29,14 @@ USB_STRING_PRODUCT "Axon-C"
 
 # ----------------------------------------------------------------------------
 # Serial ports
-#   SERIAL0 USB, 1 TELEM1(UART7), 2 TELEM2(USART3), 3 GPS1(USART1),
-#   4 GPS2(UART8), 5 TELEM3(USART2), 6 RC(USART6)
+#   SERIAL0 USB, 1 telem w/ flow control (UART7, JUART7), 2 telem/companion (USART2, JUART2),
+#   3 GPS (USART1, JGPS), 4 VTX (UART8, JVTX), 5 ESC telemetry (USART3 RX, JMOT), 6 RC (USART6, JUART6)
 # ----------------------------------------------------------------------------
-SERIAL_ORDER OTG1 UART7 USART3 USART1 UART8 USART2 USART6 OTG2
+SERIAL_ORDER OTG1 UART7 USART2 USART1 UART8 USART3 USART6 OTG2
+
+define DEFAULT_SERIAL4_PROTOCOL SerialProtocol_None
+define DEFAULT_SERIAL5_PROTOCOL SerialProtocol_ESCTelemetry
+define DEFAULT_SERIAL6_PROTOCOL SerialProtocol_RCIN
 
 # USB
 PA11 OTG_FS_DM OTG1
@@ -41,29 +47,29 @@ PA9  VBUS INPUT OPENDRAIN
 PA13 JTMS-SWDIO SWD
 PA14 JTCK-SWCLK SWD
 
-# TELEM1 (UART7, with flow control)
+# JUART7 (UART7, with flow control)
 PE8  UART7_TX UART7
 PE7  UART7_RX UART7
 PE9  UART7_RTS UART7 LOW PULLDOWN
 PE10 UART7_CTS UART7
 
-# TELEM2 (USART3)
+# JMOT ESC telemetry (USART3; only RX is broken out on the carrier)
 PD8 USART3_TX USART3
 PD9 USART3_RX USART3
 
-# GPS1 (USART1)
+# JGPS (USART1)
 PB6  USART1_TX USART1
-PA10 USART1_RX USART1
+PB7  USART1_RX USART1
 
-# GPS2 (UART8)
+# JVTX (UART8)
 PE1 UART8_TX UART8
 PE0 UART8_RX UART8
 
-# TELEM3 (USART2)
+# JUART2 (USART2)
 PD5 USART2_TX USART2
 PA3 USART2_RX USART2
 
-# RC input (USART6) — no PX4IO; SBUS/CRSF/DSM etc. USART6 supports HW RX inversion for SBUS.
+# JUART6 RC input (USART6; RX is also wired to JVTX pin 6) — no PX4IO; SBUS/CRSF/DSM etc. USART6 supports HW RX inversion for SBUS.
 PC6 USART6_TX USART6
 PC7 USART6_RX USART6
 
@@ -72,85 +78,91 @@ PC7 USART6_RX USART6
 # ----------------------------------------------------------------------------
 PC5 BATT_VOLTAGE_SENS ADC1 SCALE(1)   # ADC1_INP8
 PC4 BATT_CURRENT_SENS ADC1 SCALE(1)   # ADC1_INP4
-PA4 VDD_5V_SENS       ADC1 SCALE(2)   # ADC1_INP18
-PC0 RSSI_ADC          ADC1 SCALE(1)   # ADC1_INP10 (analog RSSI / spare)
+# SCALED_5V and HW_VER_SENSE have no divider/ladder in the schematic, so they float. PA4 is deliberately
+# not named VDD_5V_SENS: that would make ArduPilot report the floating input as the board voltage.
+PA4 SCALED_5V         ADC1 SCALE(2)   # ADC1_INP18
+PC0 HW_VER_SENSE      ADC1 SCALE(1)   # ADC1_INP10
 
 define HAL_BATT_VOLT_PIN 8
 define HAL_BATT_CURR_PIN 4
-# NOTE: scales below are placeholders — set to the actual divider / shunt values.
-define HAL_BATT_VOLT_SCALE 18.18
+# 150k / 10k divider on the Axon = 16.0
+define HAL_BATT_VOLT_SCALE 16.0
+# PLACEHOLDER: current scale depends on the ESC's sensor (JMOT pin 2, 1.5k + 100nF RC filter on the Axon)
 define HAL_BATT_CURR_SCALE 36.36
 
 # ----------------------------------------------------------------------------
-# SPI1 — 3 IMUs (shared SCK/MISO/MOSI, per-device CS + DRDY)
+# SPI3 (schematic net "SPI1") — 3 internal IMUs (shared SCK/MISO/MOSI, per-device CS + DRDY)
+#   The top sheet crosses the first two: the ICM-40609-D (refdes IMU1) is on the *_IMU2 nets and
+#   the ISM330IS (refdes IMU2) is on the *_IMU1 nets. Pins are named by chip here to avoid confusion.
 # ----------------------------------------------------------------------------
-PA5 SPI1_SCK  SPI1
-PA6 SPI1_MISO SPI1
-PA7 SPI1_MOSI SPI1
-PC15 IMU1_CS CS            # ICM-40609-D
-PC14 IMU2_CS CS            # ISM330IS
-PC13 IMU3_CS CS            # LSM6DSO
-PE4 IMU1_DRDY INPUT
-PE5 IMU2_DRDY INPUT
-PE6 IMU3_DRDY INPUT
-
-# SPI2 — external SPI (off-board)
-PD3 SPI2_SCK  SPI2
-PC2 SPI2_MISO SPI2
-PC3 SPI2_MOSI SPI2
-PD4 EXT_CS CS
-
-# SPI3 — two spare IMU slots (future next-gen InvenSense); SYNCX on PA2/TIM15 (GPIO for now)
 PC10 SPI3_SCK  SPI3
 PC11 SPI3_MISO SPI3
 PC12 SPI3_MOSI SPI3
-PD2  SLOT1_CS CS
-PE15 SLOT2_CS CS
-PC8  SLOT1_DRDY INPUT
-PB1  SLOT2_DRDY INPUT
-PA2  IMU_SYNC OUTPUT LOW GPIO(66)   # IMU sample-sync clock (TIM15_CH1); driven as GPIO until used
+PD2  ICM40609_CS CS          # net CS_IMU2
+PD4  ISM330_CS   CS          # net CS_IMU1
+PB5  LSM6DSO_CS  CS          # net CS_IMU3
+PD11 ICM40609_DRDY INPUT     # net DRDY_IMU2
+PC8  ISM330_DRDY   INPUT     # net DRDY_IMU1
+PA10 LSM6DSO_DRDY  INPUT     # net DRDY_IMU3
+
+# SPI2 — on the B2B, but not broken out on the carrier
+PD3 SPI2_SCK  SPI2
+PC2 SPI2_MISO SPI2
+PC3 SPI2_MOSI SPI2
+PB1 EXT2_CS   CS
+PB2 EXT2_DRDY INPUT
+
+# SPI1 (schematic net "SPI3") — external SPI on JSPI. CS2/DRDY2 are not broken out on the carrier.
+PA5  SPI1_SCK  SPI1
+PA6  SPI1_MISO SPI1
+PA7  SPI1_MOSI SPI1
+PC13 EXT_CS1   CS
+PE15 EXT_CS2   CS
+PE5  EXT_DRDY1 INPUT
+PH1  EXT_DRDY2 INPUT
+# IMU sample-sync clock (TIM15_CH1) to the ICM-40609-D FSYNC pin and JSPI; driven as GPIO until used
+PA2  IMU_SYNC OUTPUT LOW GPIO(66)
 
 # SPI device table
-SPIDEV icm40609 SPI1 DEVID1 IMU1_CS MODE3 2*MHZ 8*MHZ
-# IMU2 (ISM330IS) and IMU3 (LSM6DSO) have NO ArduPilot driver yet (as with PX4).
-# CS/DRDY are wired; populate a supported alternate (e.g. ICM42688 / LSM6DSV) or add a driver.
-SPIDEV imu2 SPI1 DEVID2 IMU2_CS MODE3 2*MHZ 8*MHZ
-SPIDEV imu3 SPI1 DEVID3 IMU3_CS MODE3 2*MHZ 8*MHZ
+SPIDEV icm40609 SPI3 DEVID1 ICM40609_CS MODE3 2*MHZ 8*MHZ
+# ISM330IS and LSM6DSOX have NO ArduPilot driver yet (as with PX4). CS/DRDY are wired.
+SPIDEV ism330   SPI3 DEVID2 ISM330_CS   MODE3 2*MHZ 8*MHZ
+SPIDEV lsm6dso  SPI3 DEVID3 LSM6DSO_CS  MODE3 2*MHZ 8*MHZ
 
-# Only IMU1 has a working driver today — board boots with a single IMU.
+# Only the ICM-40609-D has a working driver today — board boots with a single IMU.
 IMU Invensensev3 SPI:icm40609 ROTATION_NONE
-# TODO: add IMU lines for IMU2/IMU3 once ArduPilot drivers (or supported parts) are available.
+# TODO: add IMU lines for the ISM330IS / LSM6DSOX once ArduPilot drivers are available.
 
 define HAL_DEFAULT_INS_FAST_SAMPLE 1
 
 # ----------------------------------------------------------------------------
-# PWM outputs (8): TIM1 x4, TIM4 x2, TIM5 x2
+# PWM outputs (8): 1-4 TIM1 (JMOT), 5-6 TIM5 and 7-8 TIM4 (JPWM)
 # ----------------------------------------------------------------------------
 PA8  TIM1_CH1 TIM1 PWM(1) GPIO(50)
 PE11 TIM1_CH2 TIM1 PWM(2) GPIO(51)
 PE13 TIM1_CH3 TIM1 PWM(3) GPIO(52)
 PE14 TIM1_CH4 TIM1 PWM(4) GPIO(53)
-PD14 TIM4_CH3 TIM4 PWM(5) GPIO(54)
-PD15 TIM4_CH4 TIM4 PWM(6) GPIO(55)
-PA0  TIM5_CH1 TIM5 PWM(7) GPIO(56)
-PA1  TIM5_CH2 TIM5 PWM(8) GPIO(57)
+PA1  TIM5_CH2 TIM5 PWM(5) GPIO(54)
+PA0  TIM5_CH1 TIM5 PWM(6) GPIO(55)
+PD15 TIM4_CH4 TIM4 PWM(7) GPIO(56)
+PD14 TIM4_CH3 TIM4 PWM(8) GPIO(57)
 
 # ----------------------------------------------------------------------------
 # CAN
 # ----------------------------------------------------------------------------
 PD0 CAN1_RX CAN1
 PD1 CAN1_TX CAN1
-PB5  CAN2_RX CAN2
+PB12 CAN2_RX CAN2
 PB13 CAN2_TX CAN2
-# 120R termination enables (ext. pull -> term-on; drive low to disable)
-PC1  TERM_CAN1 OUTPUT HIGH GPIO(64)
-PE12 TERM_CAN2 OUTPUT HIGH GPIO(65)
+# 120R termination enables, active high. The carrier pulls both low (termination off), so match that.
+PC1  TERM_CAN1 OUTPUT LOW GPIO(64)
+PE12 TERM_CAN2 OUTPUT LOW GPIO(65)
 
 # ----------------------------------------------------------------------------
-# I2C — I2C1 internal sensors (+ external breakout), I2C4 internal EEPROM/secure, I2C2 external
+# I2C — I2C1 internal baro/mag (+ carrier EEPROM), I2C4 internal EEPROM/secure, I2C2 external (JGPS)
 # ----------------------------------------------------------------------------
 PB8 I2C1_SCL I2C1
-PB7 I2C1_SDA I2C1
+PB9 I2C1_SDA I2C1
 PB10 I2C2_SCL I2C2
 PB11 I2C2_SDA I2C2
 PD12 I2C4_SCL I2C4
@@ -172,26 +184,18 @@ define HAL_BARO_ALLOW_INIT_NO_BARO 1
 # ----------------------------------------------------------------------------
 # Sensor-domain power enables (active high) — power on at boot
 # ----------------------------------------------------------------------------
-PB2  SENSOR1_EN OUTPUT HIGH GPIO(70)   # IMU1 domain
-PB0  SENSOR2_EN OUTPUT HIGH GPIO(71)   # IMU2 domain
-PH1  SENSOR3_EN OUTPUT HIGH GPIO(72)   # IMU3 domain (freed OSC_OUT)
-PD11 SENSOR4_EN OUTPUT HIGH GPIO(73)   # 4th (non-IMU) domain
+PE4  SENSOR1_EN OUTPUT HIGH GPIO(70)   # ISM330IS
+PD10 SENSOR2_EN OUTPUT HIGH GPIO(71)   # ICM-40609-D
+PC9  SENSOR3_EN OUTPUT HIGH GPIO(72)   # LSM6DSOX
+PB0  SENSOR4_EN OUTPUT HIGH GPIO(73)   # baro + mag (also powers the I2C1 pull-ups)
 
 # ----------------------------------------------------------------------------
-# 5V peripheral power control / sensing
+# Carrier +9V VTX rail enable (JVTX pin 1)
+#   Schematic net is VDD_5V_PERIPH_nEN, but the circuit is active HIGH: driving PE2 low turns +9V off.
 # ----------------------------------------------------------------------------
-PE2 nVDD_5V_PERIPH_EN   OUTPUT LOW
-PE3 VDD_5V_PERIPH_nOC   INPUT PULLUP
+PE2 VDD_9V_EN OUTPUT HIGH GPIO(81)
 
-# ----------------------------------------------------------------------------
-# Heater (PB9 / TIM17_CH1) driven as GPIO
-# ----------------------------------------------------------------------------
-PB9 HEATER_EN OUTPUT LOW GPIO(80)
-define HAL_HEATER_GPIO_PIN 80
-define HAL_HAVE_IMU_HEATER 1
-define HAL_IMU_TEMP_DEFAULT 45
-
-# GPS PPS input (PA15 / TIM2_CH1)
+# GPS PPS input (PA15 / TIM2_CH1); not on a carrier connector yet
 PA15 EXTERN_GPIO1 INPUT GPIO(1)
 
 # ----------------------------------------------------------------------------
@@ -203,6 +207,7 @@ PB14 SDMMC2_D0  SDMMC2
 PB15 SDMMC2_D1  SDMMC2
 PB3  SDMMC2_D2  SDMMC2
 PB4  SDMMC2_D3  SDMMC2
+PE3  SDCARD_DETECT INPUT      # 10k pull-up on the carrier
 define FATFS_HAL_DEVICE SDCD2
 define HAL_OS_FATFS_IO 1
 
